@@ -2,8 +2,10 @@
 
 import { useConfiguratorStore, PartCategory, Part } from "@/store/useConfiguratorStore";
 import { PARTS_BY_CATEGORY, PARTS_BY_ID } from "@/data/parts";
+import { useBuildsStore } from "@/store/useBuildsStore";
+import { SpeedEstimate } from "@/components/configurator/SpeedEstimate";
 import { useState, useRef, useEffect, type FC } from "react";
-import { ChevronRight, Settings2, Battery, Zap, Activity, Armchair, X } from "lucide-react";
+import { ChevronRight, Settings2, Battery, Zap, Activity, Armchair, X, Disc3, ArrowUpDown, CircleDot } from "lucide-react";
 import { motion, AnimatePresence, useMotionValue, useSpring, useTransform } from "framer-motion";
 import { cn } from "@/lib/utils";
 
@@ -37,6 +39,9 @@ function getSpecChips(category: PartCategory, specs: Part["specs"]): string[] {
     case "motor":
       if (specs.mount_type) chips.push(`${String(specs.mount_type).replace(/-/g, " ")} mount`);
       break;
+    case "wheels":
+      if (specs.tire_diameter_in) chips.push(`${specs.tire_diameter_in} in tire`);
+      break;
     case "battery":
       if (specs.voltage)    chips.push(`${specs.voltage}V`);
       if (specs.connector)  chips.push(String(specs.connector).toUpperCase());
@@ -56,27 +61,42 @@ const CATEGORIES: { id: PartCategory; label: string; icon: FC<{ className?: stri
   { id: "battery",    label: "Battery",    icon: Battery },
   { id: "controller", label: "Controller", icon: Activity },
   { id: "seat",       label: "Seat",       icon: Armchair },
+  { id: "brakes",     label: "Brakes",     icon: Disc3 },
+  { id: "suspension", label: "Suspension", icon: ArrowUpDown },
+  { id: "wheels",     label: "Wheels",     icon: CircleDot },
 ];
 
 export function Sidebar() {
   const { selectedParts, setPart, totalPrice, issues, clearBuild, partColors, setPartColor } = useConfiguratorStore();
   const [activeCategory, setActiveCategory] = useState<PartCategory | null>(null);
-  const [saved, setSaved] = useState(false);
+  const saveBuild = useBuildsStore((s) => s.saveBuild);
+  const [saveNote, setSaveNote] = useState("");
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const handleSave = () => {
-    // selectedParts are already persisted by the Zustand persist middleware;
-    // this just gives the user explicit confirmation.
-    setSaved(true);
+  const flash = (note: string) => {
+    setSaveNote(note);
     if (saveTimer.current) clearTimeout(saveTimer.current);
-    saveTimer.current = setTimeout(() => setSaved(false), 2000);
+    saveTimer.current = setTimeout(() => setSaveNote(""), 2000);
   };
 
+  const handleSave = () => {
+    if (!Object.values(selectedParts).some(Boolean)) return flash("Pick a part first");
+    try {
+      saveBuild(selectedParts, partColors);
+      flash("Build Saved!");
+    } catch {
+      flash("Could not save"); // storage full or blocked
+    }
+  };
+
+  const frameMount = selectedParts.frame?.specs?.mount_type;
+  const noMotorFits = !!frameMount && !(PARTS_BY_CATEGORY.motor ?? []).some((m) => m.specs.mount_type === frameMount);
+
   return (
-    <div className="flex flex-col h-full bg-zinc-950/80 backdrop-blur-xl">
-      <div className="p-6 border-b border-white/10">
-        <h1 className="text-2xl font-bold text-white tracking-tight">Parts Catalog</h1>
-        <p className="text-sm text-zinc-400 mt-1">Select components to build your setup.</p>
+    <div className="flex flex-col h-full min-h-0 overflow-y-auto md:overflow-hidden bg-zinc-950/80 backdrop-blur-xl custom-scrollbar">
+      <div className="shrink-0 p-4 md:p-6 border-b border-white/10">
+        <h1 className="text-lg md:text-2xl font-bold text-white tracking-tight">Parts Catalog</h1>
+        <p className="hidden md:block text-sm text-zinc-400 mt-1">Select components to build your setup.</p>
 
         <div className="mt-4 p-4 glass-panel rounded-lg flex justify-between items-center">
           <span className="text-zinc-300 font-medium">Estimated Total</span>
@@ -90,7 +110,7 @@ export function Sidebar() {
             onClick={handleSave}
             className="flex-1 bg-blue-600 hover:bg-blue-500 text-white font-medium py-3 rounded-lg transition-colors"
           >
-            {saved ? "Build Saved!" : "Save Build"}
+            {saveNote || "Save Build"}
           </button>
           <button
             onClick={() => clearBuild()}
@@ -102,7 +122,7 @@ export function Sidebar() {
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-4 space-y-4 custom-scrollbar">
+      <div className="md:flex-1 md:overflow-y-auto p-4 space-y-4 custom-scrollbar">
         {issues.length > 0 && (
           <div className="space-y-2">
             {issues.map((issue, idx) => (
@@ -122,13 +142,15 @@ export function Sidebar() {
           </div>
         )}
 
+        <SpeedEstimate />
+
         <AnimatePresence mode="wait">
           {!activeCategory ? (
             <motion.div
               key="categories"
               initial={{ opacity: 0, x: -20 }}
               animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0, x: -20 }}
+              exit={{ opacity: 0, x: -20 }} transition={{ duration: 0.15 }}
               className="space-y-2"
             >
               {CATEGORIES.map((cat) => {
@@ -174,7 +196,7 @@ export function Sidebar() {
               key="parts"
               initial={{ opacity: 0, x: 20 }}
               animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0, x: 20 }}
+              exit={{ opacity: 0, x: 20 }} transition={{ duration: 0.15 }}
               className="space-y-4"
             >
               <button
@@ -185,6 +207,11 @@ export function Sidebar() {
               </button>
 
               <div className="space-y-2">
+                {activeCategory === "motor" && noMotorFits && (
+                  <p className="p-3 rounded-lg text-sm bg-yellow-500/10 text-yellow-400 border border-yellow-500/20">
+                    No motor in the catalog fits this frame.
+                  </p>
+                )}
                 {(PARTS_BY_CATEGORY[activeCategory] ?? []).map((part) => {
                   const isSelected = selectedParts[activeCategory]?.id === part.id;
 

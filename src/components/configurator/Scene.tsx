@@ -1,13 +1,13 @@
 "use client";
 
-import { Canvas, useLoader, useFrame } from "@react-three/fiber";
+import { Canvas, useLoader, useFrame, useThree } from "@react-three/fiber";
 import { CameraControls, useGLTF, Html, Environment, ContactShadows } from "@react-three/drei";
 import * as THREE from "three";
 import { useConfiguratorStore } from "@/store/useConfiguratorStore";
 import { Suspense, useEffect, useRef, useState, useMemo, Component, type ReactNode } from "react";
 import { STLLoader } from "three/examples/jsm/loaders/STLLoader.js";
 import { cn } from "@/lib/utils";
-import { PARTS_CONFIG, PARTS_BY_ID, type PartModel3D } from "@/data/parts";
+import { PARTS_CONFIG, PARTS_BY_ID, DEFAULT_FRAME_POS, DEFAULT_MOUNTS, type PartModel3D, type MountSlot } from "@/data/parts";
 import { ErrorBoundary } from "@/components/ui/ErrorBoundary";
 
 type Vec3 = [number, number, number];
@@ -76,7 +76,14 @@ function GLBModelMesh({ url, position, rotation, scale, color, metalness, roughn
     });
   }, [scene, color, metalness, roughness]);
 
-  return <primitive object={scene} position={position} rotation={rotation} scale={scale} />;
+  // A GLB file can have its origin anywhere, so move the middle of the model onto it, as is done for STL.
+  const toMiddle = useMemo(() => new THREE.Box3().setFromObject(scene, true).getCenter(new THREE.Vector3()).negate(), [scene]);
+
+  return (
+    <group position={position} rotation={rotation} scale={scale}>
+      <primitive object={scene} position={toMiddle} />
+    </group>
+  );
 }
 
 function STLModelMesh({ url, position, rotation, scale, color, metalness, roughness }: ModelProps) {
@@ -102,7 +109,7 @@ function PartModel({ partId, transform }: { partId: string; transform: Transform
 
   const props: ModelProps = {
     url: entry.url,
-    position: transform.pos,
+    position: [0, 0, 0],
     rotation: transform.rot,
     scale: transform.scale,
     color: colorOverride ?? entry.color,
@@ -110,7 +117,11 @@ function PartModel({ partId, transform }: { partId: string; transform: Transform
     roughness: entry.roughness,
   };
 
-  return entry.type === "glb" ? <GLBModelMesh {...props} /> : <STLModelMesh {...props} />;
+  return (
+    <group name={partId} position={transform.pos} rotation={entry.turn ?? [0, 0, 0]}>
+      {entry.type === "glb" ? <GLBModelMesh {...props} /> : <STLModelMesh {...props} />}
+    </group>
+  );
 }
 
 function LoadingOverlay({ message }: { message: string }) {
@@ -134,96 +145,65 @@ class ModelErrorBoundary extends Component<{ children: ReactNode }, { failed: bo
 
 // ─── Scene Geometry ───────────────────────────────────────────────────────────
 
+function LoadedPart({ partId, transform }: { partId: string; transform: Transform }) {
+  return (
+    <ModelErrorBoundary>
+      <Suspense fallback={<LoadingOverlay message={`Loading ${MODEL_REGISTRY[partId].label}…`} />}>
+        <ScaleIn><PartModel partId={partId} transform={transform} /></ScaleIn>
+      </Suspense>
+    </ModelErrorBoundary>
+  );
+}
+
+const SLOTS: MountSlot[] = ["motor", "battery", "controller", "seat"];
+
+// Stand-ins for a chosen part with no 3D model, and grey ones before a frame is chosen.
+const STAND_IN: Partial<Record<MountSlot, { size: Vec3; chosen: string; empty: string }>> = {
+  motor:      { size: [0.8, 0.8, 0.8], chosen: "#eab308", empty: "#3f3f46" },
+  battery:    { size: [0.6, 1.2, 1.0], chosen: "#ef4444", empty: "#27272a" },
+  controller: { size: [0.5, 0.6, 0.25], chosen: "#10b981", empty: "#3f3f46" },
+};
+
 function BikePlaceholder({ transforms }: { transforms: TransformMap }) {
   const { selectedParts } = useConfiguratorStore();
-  const frameId      = selectedParts.frame?.id;
-  const motorId      = selectedParts.motor?.id;
-  const batteryId    = selectedParts.battery?.id;
-  const controllerId = selectedParts.controller?.id;
-  const seatId       = selectedParts.seat?.id;
+  const frameId = selectedParts.frame?.id;
 
   const t = (id: string) => transforms[id] ?? DEFAULT_TRANSFORMS[id] ?? { pos: [0,0,0] as Vec3, rot: [0,0,0] as Vec3, scale: [1,1,1] as Vec3 };
 
+  // Parts hang from the frame's mount points.
+  const base = frameId && MODEL_REGISTRY[frameId] ? t(frameId).pos : DEFAULT_FRAME_POS;
+  const mounts = (frameId && PARTS_BY_ID[frameId]?.mounts) || DEFAULT_MOUNTS;
+  const at = (slot: MountSlot, adjust: Vec3 = [0, 0, 0]): Vec3 =>
+    [0, 1, 2].map((i) => base[i] + mounts[slot][i] + adjust[i]) as Vec3;
+
   return (
     <group position={[0, -1, 0]}>
-      {/* Frame */}
       {frameId && MODEL_REGISTRY[frameId] ? (
-        <ModelErrorBoundary key={frameId}>
-          <Suspense fallback={<LoadingOverlay message={`Loading ${MODEL_REGISTRY[frameId].label}…`} />}>
-            <ScaleIn><PartModel partId={frameId} transform={t(frameId)} /></ScaleIn>
-          </Suspense>
-        </ModelErrorBoundary>
+        <LoadedPart key={frameId} partId={frameId} transform={t(frameId)} />
       ) : (
         <group position={[0, 1.2, 0]}>
           <mesh rotation={[-Math.PI / 6, 0, 0]}>
-            <boxGeometry args={[0.2, 0.2, 1.2]} />
-            <meshStandardMaterial color={selectedParts.frame ? "#3b82f6" : "#27272a"} metalness={0.8} roughness={0.2} />
-          </mesh>
-          <mesh position={[0, -0.4, -0.5]} rotation={[Math.PI / 8, 0, 0]}>
-            <boxGeometry args={[0.25, 0.15, 0.8]} />
-            <meshStandardMaterial color={selectedParts.frame ? "#3b82f6" : "#27272a"} metalness={0.8} roughness={0.2} />
+            <boxGeometry args={[0.2, 0.2, 3]} />
+            <meshStandardMaterial color="#27272a" metalness={0.8} roughness={0.2} />
           </mesh>
         </group>
       )}
 
-      {/* Battery */}
-      {batteryId && MODEL_REGISTRY[batteryId] ? (
-        <ModelErrorBoundary key={batteryId}>
-          <Suspense fallback={<LoadingOverlay message={`Loading ${MODEL_REGISTRY[batteryId].label}…`} />}>
-            <ScaleIn><PartModel partId={batteryId} transform={t(batteryId)} /></ScaleIn>
-          </Suspense>
-        </ModelErrorBoundary>
-      ) : (
-        <group position={[0, 1.0, 0.2]}>
-          <mesh rotation={[-Math.PI / 6, 0, 0]}>
-            <boxGeometry args={[0.18, 0.4, 0.6]} />
-            <meshStandardMaterial color={selectedParts.battery ? "#ef4444" : "#18181b"} roughness={0.8} />
+      {SLOTS.map((slot) => {
+        const id = selectedParts[slot]?.id;
+        if (id && MODEL_REGISTRY[id]) {
+          const own = t(id);
+          return <LoadedPart key={id} partId={id} transform={{ ...own, pos: at(slot, own.pos) }} />;
+        }
+        const stand = STAND_IN[slot];
+        if (!stand || (!id && frameId)) return null;   // nothing chosen: a frame is shown bare
+        return (
+          <mesh key={slot} position={at(slot)}>
+            <boxGeometry args={stand.size} />
+            <meshStandardMaterial color={id ? stand.chosen : stand.empty} metalness={0.4} roughness={0.6} />
           </mesh>
-        </group>
-      )}
-
-      {/* Controller */}
-      {controllerId && MODEL_REGISTRY[controllerId] ? (
-        <ModelErrorBoundary key={controllerId}>
-          <Suspense fallback={<LoadingOverlay message={`Loading ${MODEL_REGISTRY[controllerId].label}…`} />}>
-            <ScaleIn><PartModel partId={controllerId} transform={t(controllerId)} /></ScaleIn>
-          </Suspense>
-        </ModelErrorBoundary>
-      ) : (
-        <group position={[0, 1.3, 0.7]}>
-          <mesh rotation={[-Math.PI / 4, 0, 0]}>
-            <boxGeometry args={[0.15, 0.3, 0.1]} />
-            <meshStandardMaterial color={selectedParts.controller ? "#10b981" : "#3f3f46"} metalness={0.5} roughness={0.5} />
-          </mesh>
-        </group>
-      )}
-
-      {/* Motor */}
-      {motorId && MODEL_REGISTRY[motorId] ? (
-        <ModelErrorBoundary key={motorId}>
-          <Suspense fallback={<LoadingOverlay message={`Loading ${MODEL_REGISTRY[motorId].label}…`} />}>
-            <ScaleIn><PartModel partId={motorId} transform={t(motorId)} /></ScaleIn>
-          </Suspense>
-        </ModelErrorBoundary>
-      ) : (
-        <group position={[0, 0.7, 0.1]}>
-          <mesh rotation={[0, 0, Math.PI / 2]}>
-            <cylinderGeometry args={[0.12, 0.12, 0.25, 32]} />
-            <meshStandardMaterial color={selectedParts.motor ? "#eab308" : "#3f3f46"} metalness={0.9} roughness={0.1} />
-          </mesh>
-        </group>
-      )}
-
-      {/* Seat */}
-      {seatId && MODEL_REGISTRY[seatId] && (
-        <ModelErrorBoundary key={seatId}>
-          <Suspense fallback={<LoadingOverlay message={`Loading ${MODEL_REGISTRY[seatId].label}…`} />}>
-            <ScaleIn><PartModel partId={seatId} transform={t(seatId)} /></ScaleIn>
-          </Suspense>
-        </ModelErrorBoundary>
-      )}
-
-
+        );
+      })}
     </group>
   );
 }
@@ -410,35 +390,18 @@ function PositionTool({
 
 // ─── Camera Rig ───────────────────────────────────────────────────────────────
 
-// Camera positions keyed by frame id — eye position and look-at target
-const FRAME_CAMERA: Record<string, { eye: [number, number, number]; target: [number, number, number] }> = {
-  f1: { eye: [3, 1.5, 8],  target: [0, 0, 3] },    // Sur-Ron — long frame, shifted back
-  f2: { eye: [4, 1.5, 4],  target: [0, 0, 2] },    // Talaria Sting R
-  f3: { eye: [3, 1.5, 3],  target: [0, 0, 0] },    // Ebox
-  f4: { eye: [3, 1.5, 3],  target: [0, 0, 0] },    // Eride Pro SS
-  f5: { eye: [3, 1.5, 3],  target: [0, 0, 0] },    // Macfox X1S
-  f6: { eye: [3, 1.5, 3],  target: [0, 0, 0] },    // Talaria X3
-  f7: { eye: [3, 1.5, 3],  target: [0, 0, 1] },    // Tuttio
-  f8: { eye: [3, 1.5, 3],  target: [0, 0, 0] },    // Yozma IN10
-};
-const DEFAULT_CAMERA = { eye: [4, 2, 4] as [number, number, number], target: [0, 0, 0] as [number, number, number] };
+// Every frame is drawn at about the same size, centred and standing on the floor, so one view suits them all.
+const VIEW = { eye: [7.4, 2.6, 4.6] as Vec3, target: [0, 0.6, 0] as Vec3 };
 
 function CameraRig({ frameId }: { frameId: string | null }) {
   const controlsRef = useRef<CameraControls>(null);
-  const prevFrameId = useRef<string | null>(null);
+  const aspect = useThree((state) => state.size.width / state.size.height);
 
   useEffect(() => {
-    if (!controlsRef.current) return;
-    if (frameId === prevFrameId.current) return;
-    prevFrameId.current = frameId;
-
-    const cam = frameId ? (FRAME_CAMERA[frameId] ?? DEFAULT_CAMERA) : DEFAULT_CAMERA;
-    controlsRef.current.setLookAt(
-      cam.eye[0], cam.eye[1], cam.eye[2],
-      cam.target[0], cam.target[1], cam.target[2],
-      true // animate
-    );
-  }, [frameId]);
+    const back = Math.max(1, 1.2 / aspect); // stand further off when the view is narrow
+    const [x, y, z] = VIEW.eye.map((v, i) => VIEW.target[i] + (v - VIEW.target[i]) * back);
+    controlsRef.current?.setLookAt(x, y, z, ...VIEW.target, true);
+  }, [frameId, aspect]);
 
   return (
     <CameraControls
@@ -446,16 +409,22 @@ function CameraRig({ frameId }: { frameId: string | null }) {
       minPolarAngle={Math.PI / 6}
       maxPolarAngle={Math.PI / 2 + 0.1}
       minDistance={2}
-      maxDistance={14}
+      maxDistance={22}
     />
   );
 }
 
 // ─── Root Scene ───────────────────────────────────────────────────────────────
 
+// Positions are only edited with the Position Tool, so only development saves or reads them.
+// (Saved copies in a visitor's browser would override every later fix.)
+const TUNING = process.env.NODE_ENV === "development";
+const TRANSFORMS_KEY = "voltforge_transforms_v2";
+
 function loadTransforms(): TransformMap {
+  if (!TUNING) return { ...DEFAULT_TRANSFORMS };
   try {
-    const raw = localStorage.getItem("voltforge_transforms");
+    const raw = localStorage.getItem(TRANSFORMS_KEY);
     if (raw) return { ...DEFAULT_TRANSFORMS, ...JSON.parse(raw) };
   } catch {}
   return { ...DEFAULT_TRANSFORMS };
@@ -471,7 +440,7 @@ export function Scene() {
 
   // Persist transforms to localStorage on every change
   useEffect(() => {
-    localStorage.setItem("voltforge_transforms", JSON.stringify(transforms));
+    if (TUNING) localStorage.setItem(TRANSFORMS_KEY, JSON.stringify(transforms));
   }, [transforms]);
 
   // Compute which selected parts have 3D models
@@ -532,7 +501,7 @@ export function Scene() {
       {!hasAnyPart && (
         <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
           <div className="text-center">
-            <p className="text-zinc-500 text-sm">← Select a frame to start building</p>
+            <p className="text-zinc-500 text-sm"><span className="hidden md:inline">← </span>Select a frame to start building</p>
           </div>
         </div>
       )}
