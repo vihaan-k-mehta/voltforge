@@ -173,8 +173,15 @@ function BikePlaceholder({ transforms }: { transforms: TransformMap }) {
   // Parts hang from the frame's mount points.
   const base = frameId && MODEL_REGISTRY[frameId] ? t(frameId).pos : DEFAULT_FRAME_POS;
   const mounts = (frameId && PARTS_BY_ID[frameId]?.mounts) || DEFAULT_MOUNTS;
-  const at = (slot: MountSlot, adjust: Vec3 = [0, 0, 0]): Vec3 =>
-    [0, 1, 2].map((i) => base[i] + mounts[slot][i] + adjust[i]) as Vec3;
+  // The battery's box is deep enough to swallow a controller at its mount, so then the controller goes in front of it.
+  const batteryId = selectedParts.battery?.id;
+  const boxBattery = batteryId ? !MODEL_REGISTRY[batteryId] : !frameId;
+  const clear = boxBattery ? Math.max(0, mounts.battery[2] + 0.7 - mounts.controller[2]) : 0;
+  const at = (slot: MountSlot, adjust: Vec3 = [0, 0, 0]): Vec3 => {
+    const spot = [0, 1, 2].map((i) => base[i] + mounts[slot][i] + adjust[i]) as Vec3;
+    if (slot === "controller") spot[2] += clear;
+    return spot;
+  };
 
   return (
     <group position={[0, -1, 0]}>
